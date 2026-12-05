@@ -13,6 +13,7 @@ import interviewRoutes from "./routes/interview.route.js";
 import attendanceRoutes from "./routes/attendance.route.js";
 import notificationRoutes from "./routes/notification.route.js";
 import examRoutes, { studentExamRouter } from "./routes/exam.routes.js";
+import {studentPerformanceRouter,mentorPerformanceRouter,} from "./routes/performance.route.js";
 
 const app = express();
 
@@ -38,6 +39,9 @@ app.use("/api/attendance", attendanceRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/exams", examRoutes);
 app.use("/api/student/exams", studentExamRouter);
+
+app.use("/api/student/performance", studentPerformanceRouter);
+app.use("/api/mentor/performance", mentorPerformanceRouter);
 
 app.get("/", (req, res) => {
   res.status(200).json({

@@ -22,47 +22,81 @@ const computeGithubActivityScore = async ({
   userGithubUrl,
   appGithubUrl,
 }) => {
-  const handle = extractGithubUsername(githubUsername, userGithubUrl, appGithubUrl);
+  const handle = extractGithubUsername(
+    githubUsername,
+    userGithubUrl,
+    appGithubUrl
+  );
+
   if (!handle) return null;
 
-  const headers = {
-    Accept: "application/vnd.github+json",
-    "User-Agent": "SocietySelect-Backend",
-    ...(process.env.GITHUB_TOKEN
-      ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` }
-      : {}),
-  };
+  try {
+    const headers = {
+      Accept: "application/vnd.github+json",
+      "User-Agent": "SocietySelect-Backend",
+      ...(process.env.GITHUB_TOKEN
+        ? {
+          Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+        }
+        : {}),
+    };
 
-  const [profileRes, eventsRes] = await Promise.all([
-    fetch(`https://api.github.com/users/${handle}`, {
-      headers,
-      signal: AbortSignal.timeout(5000),
-    }),
-    fetch(`https://api.github.com/users/${handle}/events/public?per_page=100`, {
-      headers,
-      signal: AbortSignal.timeout(5000),
-    }),
-  ]);
+    const [profileRes, eventsRes] = await Promise.all([
+      fetch(`https://api.github.com/users/${handle}`, {
+        headers,
+        signal: AbortSignal.timeout(5000),
+      }),
 
-  if (!profileRes.ok) return null;
+      fetch(
+        `https://api.github.com/users/${handle}/events/public?per_page=100`,
+        {
+          headers,
+          signal: AbortSignal.timeout(5000),
+        }
+      ),
+    ]);
 
-  const profile = await profileRes.json();
-  const events = eventsRes.ok ? await eventsRes.json() : [];
+    if (!profileRes.ok) return null;
 
-  const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
-  const recentEvents = Array.isArray(events)
-    ? events.filter((e) => new Date(e.created_at).getTime() >= cutoff)
-    : [];
+    const profile = await profileRes.json();
 
-  const pushAndPrCount = recentEvents.filter((e) =>
-    ["PushEvent", "PullRequestEvent", "CreateEvent"].includes(e.type)
-  ).length;
+    const events = eventsRes.ok
+      ? await eventsRes.json()
+      : [];
 
-  const activityPoints = Math.min(pushAndPrCount / 30, 1) * 50;
-  const repoPoints = Math.min((profile.public_repos || 0) / 15, 1) * 35;
-  const followerPoints = Math.min((profile.followers || 0) / 20, 1) * 15;
+    const cutoff =
+      Date.now() - 90 * 24 * 60 * 60 * 1000;
 
-  return Number((activityPoints + repoPoints + followerPoints).toFixed(2));
+    const recentEvents = Array.isArray(events)
+      ? events.filter(
+        (event) =>
+          new Date(event.created_at).getTime() >= cutoff
+      )
+      : [];
+
+    const pushAndPrCount = recentEvents.filter((event) =>
+      ["PushEvent", "PullRequestEvent", "CreateEvent"].includes(
+        event.type
+      )
+    ).length;
+
+    const activityPoints =
+      Math.min(pushAndPrCount / 30, 1) * 50;
+
+    const repoPoints =
+      Math.min((profile.public_repos || 0) / 15, 1) * 35;
+
+    const followerPoints =
+      Math.min((profile.followers || 0) / 20, 1) * 15;
+
+    return Number(
+      (activityPoints + repoPoints + followerPoints).toFixed(2)
+    );
+
+  } catch (error) {
+    console.error("GitHub activity calculation failed:", error.message);
+    return null;
+  }
 };
 
 const getExamScore = async (studentId) => {
@@ -142,11 +176,11 @@ const getTaskMetrics = async (studentId, domain) => {
   const project_score =
     gradedPercentages.length > 0
       ? Number(
-          (
-            gradedPercentages.reduce((sum, val) => sum + val, 0) /
-            gradedPercentages.length
-          ).toFixed(2)
-        )
+        (
+          gradedPercentages.reduce((sum, val) => sum + val, 0) /
+          gradedPercentages.length
+        ).toFixed(2)
+      )
       : null;
 
   return { task_completion, project_score };
@@ -171,10 +205,10 @@ export const buildStudentFeatureVector = async (studentId, overrides = {}) => {
     typeof overrides.github_activity_score === "number"
       ? overrides.github_activity_score
       : computeGithubActivityScore({
-          githubUsername: student.githubUsername,
-          userGithubUrl: student.githubUrl,
-          appGithubUrl: application?.githubUrl,
-        }),
+        githubUsername: student.githubUsername,
+        userGithubUrl: student.githubUrl,
+        appGithubUrl: application?.githubUrl,
+      }),
     typeof overrides.exam_score === "number"
       ? overrides.exam_score
       : getExamScore(studentId),
