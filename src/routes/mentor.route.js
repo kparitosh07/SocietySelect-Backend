@@ -7,6 +7,7 @@ import {
   createTask,
   listDomainTasks,
   gradeSubmission,
+  getRecommendations,
 } from "../controllers/mentor.controller.js";
 import { verifyToken } from "../middleware/auth.middleware.js";
 import { requireRole } from "../middleware/role.middleware.js";
@@ -41,5 +42,6 @@ router.patch(
   validate(gradeSubmissionSchema),
   gradeSubmission
 );
+router.post("/recommendations", getRecommendations);
 
 export default router;

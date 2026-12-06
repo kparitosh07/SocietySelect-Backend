@@ -2,6 +2,7 @@ import User from "../models/user.model.js";
 import Task from "../models/task.model.js";
 import Application from "../models/application.model.js";
 import { createTaskAssignedNotifications } from "./notification.service.js";
+import { recommendCandidates } from "./nlp.service.js";
 
 const createServiceError = (message, statusCode = 400) => {
   const error = new Error(message);
@@ -390,4 +391,81 @@ export const gradeStudentSubmission = async (
   await task.save();
 
   return submission;
+};
+
+export const getCandidateRecommendations = async (
+  mentorId,
+  { society, topK = 10 }
+) => {
+  const mentor = await getVerifiedMentor(mentorId);
+
+  const students = await User.find({
+    role: "STUDENT",
+    domain: mentor.domain,
+    isActive: true,
+  })
+    .select(
+      "fullName email studentNumber domain branch year skills probationStatus"
+    )
+    .lean();
+
+  if (!students.length) {
+    return {
+      society,
+      totalCandidates: 0,
+      recommendations: [],
+      message: "No students found in your assigned domain",
+    };
+  }
+
+  const candidates = students.map((student) => ({
+    student_id: String(student._id),
+    skills: student.skills || [],
+  }));
+
+  const mlResult = await recommendCandidates({
+    candidates,
+    society,
+    topK,
+  });
+
+  const studentMap = new Map(
+    students.map((student) => [
+      String(student._id),
+      student,
+    ])
+  );
+
+  const recommendations = (
+    mlResult.recommendations || []
+  ).map((recommendation) => {
+    const student = studentMap.get(
+      String(recommendation.student_id)
+    );
+
+    return {
+      ...recommendation,
+      student: student
+        ? {
+            id: student._id,
+            fullName: student.fullName,
+            email: student.email,
+            studentNumber: student.studentNumber,
+            domain: student.domain,
+            branch: student.branch,
+            year: student.year,
+            probationStatus: student.probationStatus,
+          }
+        : null,
+    };
+  });
+
+  return {
+    society: mlResult.society,
+    totalCandidates: students.length,
+    recommendedCount: recommendations.length,
+    recommendations,
+    decisionNote:
+      "Recommendations are based only on exact skill overlap. Final selection must be made by human mentors.",
+  };
 };
