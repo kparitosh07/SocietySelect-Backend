@@ -57,6 +57,75 @@ app.get("/", (req, res) => {
   });
 });
 
+app.get("/api/ml/health", async (req, res) => {
+  const mlServiceUrl = process.env.ML_SERVICE_URL;
+
+  if (!mlServiceUrl) {
+    return res.status(503).json({
+      success: false,
+      service: "SocietySelect ML",
+      status: "not_configured",
+      message: "ML_SERVICE_URL is not configured",
+    });
+  }
+
+  try {
+    const response = await fetch(
+      `${mlServiceUrl.replace(/\/$/, "")}/health`,
+      {
+        method: "GET",
+        signal: AbortSignal.timeout(
+          Number(process.env.ML_SERVICE_TIMEOUT) || 15000
+        ),
+      }
+    );
+
+    let data;
+
+    try {
+      data = await response.json();
+    } catch {
+      return res.status(502).json({
+        success: false,
+        service: "SocietySelect ML",
+        status: "invalid_response",
+        message: "ML service returned invalid JSON",
+      });
+    }
+
+    if (!response.ok || data.status !== "healthy") {
+      return res.status(503).json({
+        success: false,
+        service: "SocietySelect ML",
+        status: "unhealthy",
+        mlResponse: data,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      service: "SocietySelect ML",
+      status: "healthy",
+      message: "ML service is reachable",
+      mlResponse: data,
+    });
+  } catch (error) {
+    const isTimeout =
+      error.name === "TimeoutError" ||
+      error.name === "AbortError";
+
+    return res.status(isTimeout ? 504 : 503).json({
+      success: false,
+      service: "SocietySelect ML",
+      status: isTimeout ? "timeout" : "unavailable",
+      message: isTimeout
+        ? "ML health check timed out"
+        : "Unable to connect to ML service",
+    });
+  }
+});
+
+
 app.use((err, req, res, next) => {
   console.error("API Error:", err.message);
 
