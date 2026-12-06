@@ -1,4 +1,3 @@
-
 import mongoose from "mongoose";
 
 const performancePredictionSchema = new mongoose.Schema(
@@ -18,11 +17,58 @@ const performancePredictionSchema = new mongoose.Schema(
     },
 
     inputFeatures: {
-      exam_score: { type: Number, required: true },
-      interview_score: { type: Number, required: true },
-      project_score: { type: Number, required: true },
-      task_completion: { type: Number, required: true },
-      github_activity_score: { type: Number, required: true },
+      exam_score: {
+        type: Number,
+        required: true,
+        min: 0,
+        max: 100,
+      },
+
+      interview_score: {
+        type: Number,
+        required: true,
+        min: 0,
+        max: 100,
+      },
+
+      project_score: {
+        type: Number,
+        required: true,
+        min: 0,
+        max: 100,
+      },
+
+      task_completion_pct: {
+        type: Number,
+        required: true,
+        min: 0,
+        max: 100,
+      },
+
+      github_commits: {
+        type: Number,
+        required: true,
+        min: 0,
+      },
+
+      github_prs_merged: {
+        type: Number,
+        required: true,
+        min: 0,
+      },
+
+      github_issues_resolved: {
+        type: Number,
+        required: true,
+        min: 0,
+      },
+
+      code_review_score: {
+        type: Number,
+        required: true,
+        min: 0,
+        max: 100,
+      },
     },
 
     model: {

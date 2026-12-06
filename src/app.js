@@ -14,6 +14,10 @@ import attendanceRoutes from "./routes/attendance.route.js";
 import notificationRoutes from "./routes/notification.route.js";
 import examRoutes, { studentExamRouter } from "./routes/exam.routes.js";
 import {studentPerformanceRouter,mentorPerformanceRouter,} from "./routes/performance.route.js";
+import {
+  studentProbationRouter,
+  mentorProbationRouter,
+} from "./routes/probation.route.js";
 
 const app = express();
 
@@ -43,6 +47,9 @@ app.use("/api/student/exams", studentExamRouter);
 app.use("/api/student/performance", studentPerformanceRouter);
 app.use("/api/mentor/performance", mentorPerformanceRouter);
 
+app.use("/api/student/probation", studentProbationRouter);
+app.use("/api/mentor/probation", mentorProbationRouter);
+
 app.get("/", (req, res) => {
   res.status(200).json({
     success: true,
@@ -52,9 +59,13 @@ app.get("/", (req, res) => {
 
 app.use((err, req, res, next) => {
   console.error("API Error:", err.message);
+
   res.status(err.statusCode || 500).json({
     success: false,
     message: err.message || "Internal Server Error",
+    ...(err.missingFields?.length
+      ? { missingFields: err.missingFields }
+      : {}),
   });
 });
 

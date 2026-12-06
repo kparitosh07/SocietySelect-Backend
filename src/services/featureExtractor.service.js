@@ -8,95 +8,105 @@ const extractGithubUsername = (username, ...urls) => {
     return username.trim().replace(/^@/, "");
   }
 
-  for (const url of urls) {
-    if (!url) continue;
-    const match = url.match(/github\.com\/([A-Za-z0-9-]+)(?:\/|$|\?)/i);
+  for (const value of urls) {
+    if (!value) continue;
+
+    const match = value.match(
+      /github\.com\/([A-Za-z0-9-]+)(?:\/|$|\?)/i
+    );
+
     if (match?.[1]) return match[1];
   }
 
   return null;
 };
 
-const computeGithubActivityScore = async ({
+const fetchGithubCount = async (endpoint, headers) => {
+  const response = await fetch(endpoint, {
+    method: "GET",
+    headers,
+    signal: AbortSignal.timeout(10000),
+  });
+
+  if (!response.ok) {
+    const message = await response.text();
+
+    const error = new Error(
+      `GitHub API failed (${response.status}): ${message}`
+    );
+
+    error.statusCode = 502;
+    throw error;
+  }
+
+  const data = await response.json();
+
+  if (!Number.isInteger(data.total_count)) {
+    const error = new Error(
+      "Invalid count received from GitHub API"
+    );
+    error.statusCode = 502;
+    throw error;
+  }
+
+  return data.total_count;
+};
+
+const getGithubMetrics = async ({
   githubUsername,
   userGithubUrl,
   appGithubUrl,
 }) => {
-  const handle = extractGithubUsername(
+  const username = extractGithubUsername(
     githubUsername,
     userGithubUrl,
     appGithubUrl
   );
 
-  if (!handle) return null;
+  if (!username) {
+    return {
+      github_commits: null,
+      github_prs_merged: null,
+      github_issues_resolved: null,
+    };
+  }
 
-  try {
-    const headers = {
-      Accept: "application/vnd.github+json",
-      "User-Agent": "SocietySelect-Backend",
-      ...(process.env.GITHUB_TOKEN
-        ? {
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "SocietySelect-Backend",
+    ...(process.env.GITHUB_TOKEN
+      ? {
           Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
         }
-        : {}),
-    };
+      : {}),
+  };
 
-    const [profileRes, eventsRes] = await Promise.all([
-      fetch(`https://api.github.com/users/${handle}`, {
-        headers,
-        signal: AbortSignal.timeout(5000),
-      }),
+  const searchUrl = "https://api.github.com/search";
 
-      fetch(
-        `https://api.github.com/users/${handle}/events/public?per_page=100`,
-        {
-          headers,
-          signal: AbortSignal.timeout(5000),
-        }
-      ),
-    ]);
+  const queries = [
+    `author:${username}`,
+    `author:${username} is:pr is:merged`,
+    `author:${username} is:issue is:closed`,
+  ];
 
-    if (!profileRes.ok) return null;
+  const [commits, mergedPRs, resolvedIssues] =
+    await Promise.all(
+      queries.map((query, index) => {
+        const endpoint =
+          index === 0
+            ? `${searchUrl}/commits?q=${encodeURIComponent(query)}`
+            : `${searchUrl}/issues?q=${encodeURIComponent(query)}`;
 
-    const profile = await profileRes.json();
-
-    const events = eventsRes.ok
-      ? await eventsRes.json()
-      : [];
-
-    const cutoff =
-      Date.now() - 90 * 24 * 60 * 60 * 1000;
-
-    const recentEvents = Array.isArray(events)
-      ? events.filter(
-        (event) =>
-          new Date(event.created_at).getTime() >= cutoff
-      )
-      : [];
-
-    const pushAndPrCount = recentEvents.filter((event) =>
-      ["PushEvent", "PullRequestEvent", "CreateEvent"].includes(
-        event.type
-      )
-    ).length;
-
-    const activityPoints =
-      Math.min(pushAndPrCount / 30, 1) * 50;
-
-    const repoPoints =
-      Math.min((profile.public_repos || 0) / 15, 1) * 35;
-
-    const followerPoints =
-      Math.min((profile.followers || 0) / 20, 1) * 15;
-
-    return Number(
-      (activityPoints + repoPoints + followerPoints).toFixed(2)
+        return fetchGithubCount(endpoint, headers);
+      })
     );
 
-  } catch (error) {
-    console.error("GitHub activity calculation failed:", error.message);
-    return null;
-  }
+  return {
+    github_commits: commits,
+    github_prs_merged: mergedPRs,
+    github_issues_resolved: resolvedIssues,
+  };
 };
 
 const getExamScore = async (studentId) => {
@@ -107,33 +117,62 @@ const getExamScore = async (studentId) => {
     .select("marksObtained totalMarks")
     .lean();
 
-  if (results.length === 0) return null;
+  if (!results.length) return null;
 
-  const validScores = results
-    .filter((r) => typeof r.marksObtained === "number" && r.totalMarks > 0)
-    .map((r) => Math.min((r.marksObtained / r.totalMarks) * 100, 100));
+  const scores = results
+    .filter(
+      (result) =>
+        typeof result.marksObtained === "number" &&
+        result.totalMarks > 0
+    )
+    .map(
+      (result) =>
+        Math.min(
+          (result.marksObtained / result.totalMarks) * 100,
+          100
+        )
+    );
 
-  if (validScores.length === 0) return null;
+  if (!scores.length) return null;
 
-  const avg = validScores.reduce((sum, val) => sum + val, 0) / validScores.length;
-  return Number(avg.toFixed(2));
+  const average =
+    scores.reduce((sum, score) => sum + score, 0) /
+    scores.length;
+
+  return Number(average.toFixed(2));
 };
 
 const getInterviewScore = (application) => {
   const interview = application?.interview;
+
   if (!interview) return null;
 
   if (typeof interview.score === "number") {
     return interview.score;
   }
 
-  const s = interview.scores;
-  if (!s) return null;
+  const scores = interview.scores;
 
-  const parts = [s.communication, s.technical, s.confidence, s.problemSolving];
-  if (parts.every((val) => typeof val === "number")) {
-    const sum = parts.reduce((acc, val) => acc + val, 0);
-    return Number(((sum / 40) * 100).toFixed(2));
+  if (!scores) return null;
+
+  const parts = [
+    scores.communication,
+    scores.technical,
+    scores.confidence,
+    scores.problemSolving,
+  ];
+
+  if (
+    parts.every(
+      (value) => typeof value === "number"
+    )
+  ) {
+    const total = parts.reduce(
+      (sum, value) => sum + value,
+      0
+    );
+
+    return Number(((total / 40) * 100).toFixed(2));
   }
 
   return null;
@@ -141,98 +180,182 @@ const getInterviewScore = (application) => {
 
 const getTaskMetrics = async (studentId, domain) => {
   if (!domain) {
-    return { task_completion: null, project_score: null };
+    return {
+      task_completion_pct: null,
+      project_score: null,
+      code_review_score: null,
+    };
   }
 
-  const tasks = await Task.find({ domain }).select("maxMarks submissions").lean();
-  if (tasks.length === 0) {
-    return { task_completion: null, project_score: null };
+  const tasks = await Task.find({ domain })
+    .select("maxMarks submissions")
+    .lean();
+
+  if (!tasks.length) {
+    return {
+      task_completion_pct: null,
+      project_score: null,
+      code_review_score: null,
+    };
   }
 
   let completedCount = 0;
-  const gradedPercentages = [];
+  const gradedScores = [];
 
   for (const task of tasks) {
-    const sub = task.submissions.find(
-      (entry) => entry.student.toString() === studentId.toString()
+    const submission = task.submissions.find(
+      (entry) =>
+        entry.student?.toString() === studentId.toString()
     );
-    if (!sub) continue;
 
-    if (sub.status === "SUBMITTED" || sub.status === "GRADED") {
-      completedCount += 1;
+    if (!submission) continue;
+
+    if (
+      submission.status === "SUBMITTED" ||
+      submission.status === "GRADED"
+    ) {
+      completedCount++;
     }
 
     if (
-      sub.status === "GRADED" &&
-      typeof sub.marksObtained === "number" &&
+      submission.status === "GRADED" &&
+      typeof submission.marksObtained === "number" &&
       task.maxMarks > 0
     ) {
-      const pct = Math.min((sub.marksObtained / task.maxMarks) * 100, 100);
-      gradedPercentages.push(pct);
+      const percentage = Math.min(
+        (submission.marksObtained / task.maxMarks) * 100,
+        100
+      );
+
+      gradedScores.push(percentage);
     }
   }
 
-  const task_completion = Number(((completedCount / tasks.length) * 100).toFixed(2));
-  const project_score =
-    gradedPercentages.length > 0
+  const taskCompletion = Number(
+    ((completedCount / tasks.length) * 100).toFixed(2)
+  );
+
+  const averageGradedScore =
+    gradedScores.length > 0
       ? Number(
-        (
-          gradedPercentages.reduce((sum, val) => sum + val, 0) /
-          gradedPercentages.length
-        ).toFixed(2)
-      )
+          (
+            gradedScores.reduce(
+              (sum, score) => sum + score,
+              0
+            ) / gradedScores.length
+          ).toFixed(2)
+        )
       : null;
 
-  return { task_completion, project_score };
+  return {
+    task_completion_pct: taskCompletion,
+    project_score: averageGradedScore,
+
+    code_review_score: averageGradedScore,
+  };
 };
 
-export const buildStudentFeatureVector = async (studentId, overrides = {}) => {
+export const buildStudentFeatureVector = async (
+  studentId,
+  overrides = {}
+) => {
   const [student, application] = await Promise.all([
     User.findById(studentId).lean(),
-    Application.findOne({ student: studentId }).lean(),
+    Application.findOne({
+      student: studentId,
+    }).lean(),
   ]);
 
   if (!student || student.role !== "STUDENT") {
-    const err = new Error("Student not found");
-    err.statusCode = 404;
-    throw err;
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
   }
 
   const domain = student.domain || application?.domain;
 
-  const [taskMetrics, computedGithubScore, computedExamScore] = await Promise.all([
+  const [
+    taskMetrics,
+    githubMetrics,
+    examScore,
+  ] = await Promise.all([
     getTaskMetrics(studentId, domain),
-    typeof overrides.github_activity_score === "number"
-      ? overrides.github_activity_score
-      : computeGithubActivityScore({
-        githubUsername: student.githubUsername,
-        userGithubUrl: student.githubUrl,
-        appGithubUrl: application?.githubUrl,
-      }),
-    typeof overrides.exam_score === "number"
-      ? overrides.exam_score
-      : getExamScore(studentId),
+
+    getGithubMetrics({
+      githubUsername: student.githubUsername,
+      userGithubUrl: student.githubUrl,
+      appGithubUrl: application?.githubUrl,
+    }),
+
+    getExamScore(studentId),
   ]);
 
   const features = {
-    exam_score: computedExamScore,
-    interview_score: overrides.interview_score ?? getInterviewScore(application),
-    project_score: overrides.project_score ?? taskMetrics.project_score,
-    task_completion: overrides.task_completion ?? taskMetrics.task_completion,
-    github_activity_score: computedGithubScore,
+    exam_score: overrides.exam_score ?? examScore,
+
+    interview_score:
+      overrides.interview_score ??
+      getInterviewScore(application),
+
+    project_score:
+      overrides.project_score ??
+      taskMetrics.project_score,
+
+    task_completion_pct:
+      overrides.task_completion_pct ??
+      taskMetrics.task_completion_pct,
+
+    github_commits:
+      overrides.github_commits ??
+      githubMetrics.github_commits,
+
+    github_prs_merged:
+      overrides.github_prs_merged ??
+      githubMetrics.github_prs_merged,
+
+    github_issues_resolved:
+      overrides.github_issues_resolved ??
+      githubMetrics.github_issues_resolved,
+
+    code_review_score:
+      overrides.code_review_score ??
+      taskMetrics.code_review_score,
   };
 
+  const scoreFields = [
+    "exam_score",
+    "interview_score",
+    "project_score",
+    "task_completion_pct",
+    "code_review_score",
+  ];
+
+  const countFields = [
+    "github_commits",
+    "github_prs_merged",
+    "github_issues_resolved",
+  ];
+
   const missingFields = Object.entries(features)
-    .filter(([, val]) => typeof val !== "number" || Number.isNaN(val))
+    .filter(
+      ([key, value]) =>
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        value < 0 ||
+        (scoreFields.includes(key) && value > 100) ||
+        (countFields.includes(key) && !Number.isInteger(value))
+    )
     .map(([key]) => key);
 
   if (missingFields.length > 0) {
-    const err = new Error(
-      `Cannot generate prediction; missing scores: ${missingFields.join(", ")}`
+    const error = new Error(
+      `Cannot generate prediction. Missing or invalid features: ${missingFields.join(", ")}`
     );
-    err.statusCode = 422;
-    err.missingFields = missingFields;
-    throw err;
+
+    error.statusCode = 422;
+    error.missingFields = missingFields;
+
+    throw error;
   }
 
   return features;
