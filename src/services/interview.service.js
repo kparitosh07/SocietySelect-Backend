@@ -32,115 +32,196 @@ const deriveInterviewStatus = (application) => {
 // 1. GET /api/interviews
 export const listInterviewCandidates = async (mentorId, filters = {}) => {
   const mentor = await User.findById(mentorId)
-    .select("fullName domain domains role")
+    .select("fullName domain role")
     .lean();
 
   if (!mentor || mentor.role !== "MENTOR") {
     throw createServiceError("Mentor account not found", 404);
   }
 
-  const mentorDomains = Array.isArray(mentor.domains) && mentor.domains.length
-    ? mentor.domains
-    : (mentor.domain ? [mentor.domain] : []);
-  if (!mentorDomains.length) throw createServiceError("No domains are assigned to this mentor", 403);
+  // Fetch ALL active students except the mentor's own domain
+  const allStudents = await User.find({
+    role: "STUDENT",
+    isActive: true,
+  })
+    .select(
+      "fullName email studentNumber domain branch section rollNo year phone skills githubUsername githubUrl probationStatus"
+    )
+    .sort({ fullName: 1 })
+    .lean();
 
-  const requestedDomain = filters.domain;
-  if (requestedDomain && !mentorDomains.includes(requestedDomain)) {
-    throw createServiceError("You do not have access to this domain", 403);
+  // Exclude mentor's own domain
+  let students = allStudents;
+
+  // Optional domain filter
+  if (filters.domain) {
+    const selectedDomain = filters.domain.trim().toLowerCase();
+
+    students = students.filter(
+      (student) =>
+        (student.domain || "").trim().toLowerCase() === selectedDomain
+    );
   }
-  const appQuery = { domain: requestedDomain || { $in: mentorDomains } };
 
-  const [applications, domainTasks] = await Promise.all([
-    Application.find(appQuery)
-      .populate(
-        "student",
-        "fullName email studentNumber domain branch section rollNo year phone skills githubUsername githubUrl probationStatus"
-      )
-      .sort({ updatedAt: -1 })
-      .lean(),
-    Task.find({ domain: appQuery.domain })
+  const studentIds = students.map((student) => student._id);
+
+  // Fetch existing applications for these students
+  const [applications, tasks] = await Promise.all([
+    Application.find({
+      student: { $in: studentIds },
+    }).lean(),
+
+    Task.find({
+      domain: {
+        $in: [...new Set(students.map((s) => s.domain).filter(Boolean))],
+      },
+    })
       .select("domain maxMarks submissions")
       .lean(),
   ]);
 
-  let candidates = applications
-    .filter((app) => Boolean(app.student))
-    .map((app) => {
-      const studentId = String(app.student._id);
-      const status = deriveInterviewStatus(app);
+  // Map application by student ID
+  const applicationMap = new Map(
+    applications.map((app) => [
+      String(app.student),
+      app,
+    ])
+  );
 
-      // Compute average task score from DB submissions if available
-      const gradedMarks = [];
-      for (const task of domainTasks) {
-        const sub = task.submissions?.find(
-          (s) => String(s.student) === studentId && s.marksObtained !== null
-        );
-        if (sub) gradedMarks.push(sub.marksObtained);
+  // Build candidate list
+  let candidates = students.map((student) => {
+    const studentId = String(student._id);
+    const application = applicationMap.get(studentId) || null;
+
+    const interview = application?.interview || {};
+
+    const interviewStatus = application
+      ? deriveInterviewStatus(application)
+      : "NOT_SCHEDULED";
+
+    // Calculate task average
+    const studentTasks = tasks.filter(
+      (task) =>
+        (task.domain || "").trim().toLowerCase() ===
+        (student.domain || "").trim().toLowerCase()
+    );
+
+    const gradedMarks = [];
+
+    for (const task of studentTasks) {
+      const submission = task.submissions?.find(
+        (sub) =>
+          String(sub.student) === studentId &&
+          sub.marksObtained !== null &&
+          sub.marksObtained !== undefined
+      );
+
+      if (submission) {
+        gradedMarks.push(submission.marksObtained);
       }
+    }
 
-      const taskAvgScore = gradedMarks.length
-        ? Math.round(
-            gradedMarks.reduce((a, b) => a + b, 0) / gradedMarks.length
-          )
-        : null;
+    const taskAverageScore = gradedMarks.length
+      ? Math.round(
+          gradedMarks.reduce((a, b) => a + b, 0) /
+            gradedMarks.length
+        )
+      : null;
 
-      return {
-        applicationId: app._id,
-        studentId: app.student._id,
-        fullName: app.student.fullName,
-        email: app.student.email,
-        studentNumber: app.student.studentNumber,
-        branch: app.student.branch,
-        section: app.student.section,
-        rollNo: app.student.rollNo,
-        year: app.student.year,
-        domain: app.domain,
-        societyName: app.societyName,
-        stage: app.stage,
-        probationStatus: app.student.probationStatus,
-        githubUrl: app.githubUrl || app.student.githubUrl || "",
-        portfolioUrl: app.portfolioUrl || "",
-        resumeUrl: app.resumeUrl || "",
-        taskAverageScore: taskAvgScore,
-        interviewStatus: status, // "NOT_SCHEDULED" | "SCHEDULED" | "COMPLETED"
-        interview: app.interview || {},
-      };
-    });
+    return {
+      // Existing application ID, or Student ID if no application
+      applicationId: application?._id || student._id,
 
+      studentId: student._id,
+
+      fullName: student.fullName,
+      email: student.email,
+      studentNumber: student.studentNumber,
+
+      branch: student.branch,
+      section: student.section,
+      rollNo: student.rollNo,
+      year: student.year,
+
+      domain: student.domain,
+
+      societyName:
+        application?.societyName ||
+        "Big Data Centre of Excellence",
+
+      stage: application?.stage || "NOT_APPLIED",
+
+      probationStatus: student.probationStatus,
+
+      githubUrl:
+        application?.githubUrl || student.githubUrl || "",
+
+      portfolioUrl: application?.portfolioUrl || "",
+      resumeUrl: application?.resumeUrl || "",
+
+      taskAverageScore,
+
+      interviewStatus,
+      interview,
+    };
+  });
+
+  // Filter by interview status
   if (filters.status) {
-    const normalizedFilter = filters.status.toUpperCase().replace(/\s+/g, "_");
-    if (["NOT_SCHEDULED", "SCHEDULED", "COMPLETED"].includes(normalizedFilter)) {
+    const status = filters.status
+      .toUpperCase()
+      .replace(/\s+/g, "_");
+
+    if (
+      ["NOT_SCHEDULED", "SCHEDULED", "COMPLETED"].includes(status)
+    ) {
       candidates = candidates.filter(
-        (c) => c.interviewStatus === normalizedFilter
+        (candidate) => candidate.interviewStatus === status
       );
     }
   }
 
+  // Search by name, email, student number, branch or roll number
   if (filters.search) {
     const q = filters.search.trim().toLowerCase();
-    candidates = candidates.filter(
-      (c) =>
-        c.fullName.toLowerCase().includes(q) ||
-        c.email.toLowerCase().includes(q) ||
-        c.studentNumber.includes(q) ||
-        (c.branch && c.branch.toLowerCase().includes(q))
+
+    candidates = candidates.filter((candidate) =>
+      [
+        candidate.fullName,
+        candidate.email,
+        candidate.studentNumber,
+        candidate.branch,
+        candidate.rollNo,
+      ].some((value) =>
+        String(value || "").toLowerCase().includes(q)
+      )
     );
   }
 
   const stats = {
     totalShortlisted: candidates.length,
-    scheduled: candidates.filter((c) => c.interviewStatus === "SCHEDULED")
-      .length,
-    completed: candidates.filter((c) => c.interviewStatus === "COMPLETED")
-      .length,
+
+    scheduled: candidates.filter(
+      (c) => c.interviewStatus === "SCHEDULED"
+    ).length,
+
+    completed: candidates.filter(
+      (c) => c.interviewStatus === "COMPLETED"
+    ).length,
+
     notScheduled: candidates.filter(
       (c) => c.interviewStatus === "NOT_SCHEDULED"
     ).length,
   };
 
+  // Available domains among eligible candidates
+  const availableDomains = [
+    ...new Set(students.map((s) => s.domain).filter(Boolean)),
+  ];
+
   return {
-    domains: mentorDomains,
-    domain: requestedDomain || "ALL",
+    domains: availableDomains,
+    domain: filters.domain || "ALL",
     stats,
     candidates,
   };
@@ -152,70 +233,138 @@ export const scheduleCandidateInterview = async (
   targetId,
   payload
 ) => {
-  const mentor = await User.findById(mentorId).select("fullName domain domains role").lean();
+  const mentor = await User.findById(mentorId)
+    .select("fullName domain role")
+    .lean();
+
   if (!mentor || mentor.role !== "MENTOR") {
     throw createServiceError("Mentor account not found", 404);
   }
-  const mentorDomains = Array.isArray(mentor.domains) && mentor.domains.length
-    ? mentor.domains
-    : (mentor.domain ? [mentor.domain] : []);
 
-  // Find by Application _id first; if not found, find by Student User _id
+  // First check whether targetId is an Application ID
   let application = await Application.findById(targetId).populate(
     "student",
-    "fullName email studentNumber domain"
+    "fullName email studentNumber domain role isActive"
   );
 
-  if (!application) {
-    const student = await User.findOne({ _id: targetId, role: "STUDENT", domain: { $in: mentorDomains } });
-    if (!student) {
-      throw createServiceError("Candidate or application not found", 404);
-    }
+  let student;
 
-    application = await Application.findOneAndUpdate(
-      { student: student._id },
-      {
-        $setOnInsert: {
-          student: student._id,
-          domain: student.domain,
-          whyJoin: "Scheduled directly by mentor",
-        },
-      },
-      { upsert: true, new: true }
-    ).populate("student", "fullName email studentNumber domain");
+  if (application) {
+    student = application.student;
+  } else {
+    // Otherwise, treat targetId as Student User ID
+    student = await User.findOne({
+      _id: targetId,
+      role: "STUDENT",
+      isActive: true,
+    });
   }
 
-  if (!application || !mentorDomains.includes(application.domain)) {
-    throw createServiceError("Candidate is outside your assigned domains", 403);
+  if (!student) {
+    throw createServiceError("Student not found", 404);
+  }
+
+  // Find or create the student's application
+  if (!application) {
+    try {
+      application = await Application.findOneAndUpdate(
+        { student: student._id },
+        {
+          $setOnInsert: {
+            student: student._id,
+            societyName: "Big Data Centre of Excellence",
+            domain: student.domain,
+            whyJoin: "Interview scheduled directly by mentor",
+          },
+        },
+        {
+          upsert: true,
+          new: true,
+          runValidators: true,
+        }
+      ).populate(
+        "student",
+        "fullName email studentNumber domain"
+      );
+    } catch (error) {
+      if (error.code === 11000) {
+        application = await Application.findOne({
+          student: student._id,
+        }).populate(
+          "student",
+          "fullName email studentNumber domain"
+        );
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  if (!application || !application.student) {
+    throw createServiceError(
+      "Unable to find or create student application",
+      500
+    );
+  }
+
+  // Validate date
+  if (
+    !payload.scheduledAt ||
+    Number.isNaN(Date.parse(payload.scheduledAt))
+  ) {
+    throw createServiceError("Invalid interview date", 400);
+  }
+
+  const scheduledAt = new Date(payload.scheduledAt);
+
+  if (scheduledAt <= new Date()) {
+    throw createServiceError(
+      "Interview date must be in the future",
+      400
+    );
+  }
+
+  // Validate mode
+  if (!["ONLINE", "OFFLINE"].includes(payload.mode)) {
+    throw createServiceError("Invalid interview mode", 400);
   }
 
   const meetingLink =
     payload.mode === "ONLINE"
-      ? payload.meetLinkOrVenue || generateJitsiLink(application.student?.fullName)
+      ? payload.meetLinkOrVenue ||
+        generateJitsiLink(student.fullName)
       : payload.meetLinkOrVenue || "Offline Campus Venue";
 
+  // Save interview
   application.stage = "INTERVIEW_SCHEDULED";
+
   application.interview = {
-    scheduledAt: new Date(payload.scheduledAt),
+    scheduledAt,
     mode: payload.mode,
     meetLinkOrVenue: meetingLink,
     panelistName: payload.panelistName || mentor.fullName,
     instructions: payload.instructions || "",
+
     notificationsSent: false,
     participantsJoined: false,
     interviewConducted: false,
+
     interviewNotes: "",
+
     scores: {
       communication: null,
       technical: null,
       confidence: null,
       problemSolving: null,
     },
+
     score: null,
     feedback: "",
     decision: null,
+
     evaluatedBy: null,
     evaluatedAt: null,
+
     resultPublished: false,
     publishedAt: null,
   };

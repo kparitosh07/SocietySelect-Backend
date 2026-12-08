@@ -9,8 +9,11 @@ const createHttpError = (statusCode, message) => {
   return err;
 };
 
+const ATTENDANCE_TIME_ZONE = "Asia/Kolkata";
+
 const formatDateLabel = (dateObj) =>
   dateObj.toLocaleDateString("en-IN", {
+    timeZone: ATTENDANCE_TIME_ZONE,
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -18,8 +21,10 @@ const formatDateLabel = (dateObj) =>
 
 const formatTimeLabel = (dateObj) =>
   dateObj.toLocaleTimeString("en-IN", {
+    timeZone: ATTENDANCE_TIME_ZONE,
     hour: "2-digit",
     minute: "2-digit",
+    hour12: true,
   });
 
 const computeSummary = (entries) => {
@@ -55,20 +60,30 @@ export const getMentorAttendanceState = async (mentorId) => {
   const entryMap = new Map(
     (activeSession?.entries || []).map((entry) => [
       String(entry.student),
-      entry.status,
+      {
+        status: entry.status,
+        markedAt: entry.markedAt,
+        markedBy: entry.markedBy,
+      },
     ])
   );
 
-  const students = allStudents.map((stu, idx) => ({
-    id: String(stu._id),
-    name: stu.fullName,
-    rollNo: stu.rollNo || stu.studentNumber || String(idx + 1),
-    year: stu.year || "2nd Year",
-    domain: stu.domain || "",
-    status: activeSession
-      ? entryMap.get(String(stu._id)) || "PENDING"
-      : "ABSENT",
-  }));
+  const students = allStudents.map((stu, idx) => {
+    const attendanceEntry = entryMap.get(String(stu._id));
+
+    return {
+      id: String(stu._id),
+      name: stu.fullName,
+      rollNo: stu.rollNo || stu.studentNumber || String(idx + 1),
+      year: stu.year || "2nd Year",
+      domain: stu.domain || "",
+      status: activeSession
+        ? attendanceEntry?.status || "PENDING"
+        : "ABSENT",
+      markedAt: attendanceEntry?.markedAt || null,
+      markedBy: attendanceEntry?.markedBy || null,
+    };
+  });
 
   const isOwnedByCurrentMentor = activeSession
     ? String(
@@ -487,8 +502,22 @@ export const getStudentAttendance = async (studentId) => {
         ? new Date(s.closedAt)
         : new Date(s.createdAt);
 
-      const isoDate = refDate.toISOString().slice(0, 10);
+      const dateParts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: ATTENDANCE_TIME_ZONE,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(refDate);
+
+      const dateValues = Object.fromEntries(
+        dateParts.map((part) => [part.type, part.value])
+      );
+
+      const isoDate =
+        `${dateValues.year}-${dateValues.month}-${dateValues.day}`;
+
       const day = refDate.toLocaleDateString("en-IN", {
+        timeZone: ATTENDANCE_TIME_ZONE,
         weekday: "long",
       });
 
