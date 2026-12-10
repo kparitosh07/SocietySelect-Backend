@@ -56,19 +56,31 @@ export const getMentorAttendanceState = async (mentorId) => {
         .limit(30)
         .lean(),
     ]);
-    console.log("HISTORY CHECK");
 
-console.log(
-  JSON.stringify(
-    closedSessions.map((s) => ({
-      id: String(s._id),
-      entries: s.entries,
-      entriesLength: s.entries?.length,
-    })),
-    null,
-    2
-  )
-);
+   const historyStudentIds = [
+    ...new Set(
+      closedSessions.flatMap((session) =>
+        (session.entries || [])
+          .map((entry) =>
+            String(entry.student?._id || entry.student || "")
+          )
+          .filter(Boolean)
+      )
+    ),
+  ];
+
+  const historyStudents = await User.find({
+    _id: { $in: historyStudentIds },
+  })
+    .select("fullName rollNo studentNumber")
+    .lean();
+
+  const historyStudentMap = new Map(
+    historyStudents.map((student) => [
+      String(student._id),
+      student,
+    ])
+  );
 
   const entryMap = new Map(
     (activeSession?.entries || []).map((entry) => [
@@ -104,22 +116,6 @@ console.log(
     ) === String(mentorId)
     : false;
 
-    const history = closedSessions.map((s) => {
-  const entries = s.entries || [];
-
-  return {
-    id: String(s._id),
-    total: entries.length,
-    records: entries.map((entry) => ({
-      id: String(entry.student?._id || entry.student),
-      status: entry.status,
-      student: entry.student,
-    })),
-  };
-});
-
-console.log("FINAL HISTORY:", JSON.stringify(history, null, 2));
-
   return {
     session: activeSession
       ? {
@@ -142,18 +138,52 @@ console.log("FINAL HISTORY:", JSON.stringify(history, null, 2));
 
     students,
 
-    history: closedSessions.map((s) => ({
+    
+  history: closedSessions.map((s) => {
+    const entries = s.entries || [];
+    const summary = computeSummary(entries);
+
+    return {
       id: String(s._id),
       society: s.society,
       date: s.dateLabel,
       startTime: s.startTime,
       endTime: s.endTime,
       conductedBy: s.startedBy?.fullName || "Mentor",
-      total: s.summary?.total ?? s.entries.length,
-      present: s.summary?.present ?? 0,
-      absent: s.summary?.absent ?? 0,
-      percentage: s.summary?.percentage ?? 0,
-    })),
+
+      total: summary.total,
+      present: summary.present,
+      absent: summary.absent,
+      percentage: summary.percentage,
+
+      records: entries.map((entry, index) => {
+        const studentId = String(
+          entry.student?._id || entry.student || ""
+        );
+
+        const student = historyStudentMap.get(studentId);
+
+        return {
+          id: studentId || `${s._id}-${index}`,
+
+          name: student?.fullName || "Unknown Student",
+
+          rollNo:
+            student?.rollNo ||
+            student?.studentNumber ||
+            "N/A",
+
+          status: entry.status,
+
+          markedAt: entry.markedAt || null,
+
+          markedBy: entry.markedBy
+            ? String(entry.markedBy._id || entry.markedBy)
+            : null,
+        };
+      }),
+    };
+  }),
   };
 };
 
