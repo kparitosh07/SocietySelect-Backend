@@ -12,7 +12,7 @@ export const sendEmail = async ({ to, subject, html, text }) => {
     try {
         const result = await brevo.transactionalEmails.sendTransacEmail({
             sender: {
-                name: process.env.MAIL_FROM_NAME || "SocietySelect AI",
+                name: process.env.MAIL_FROM_NAME || "Socia",
                 email: process.env.MAIL_FROM
             },
             to: [{ email: to }],

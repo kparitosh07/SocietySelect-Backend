@@ -56,6 +56,19 @@ export const getMentorAttendanceState = async (mentorId) => {
         .limit(30)
         .lean(),
     ]);
+    console.log("HISTORY CHECK");
+
+console.log(
+  JSON.stringify(
+    closedSessions.map((s) => ({
+      id: String(s._id),
+      entries: s.entries,
+      entriesLength: s.entries?.length,
+    })),
+    null,
+    2
+  )
+);
 
   const entryMap = new Map(
     (activeSession?.entries || []).map((entry) => [
@@ -90,6 +103,22 @@ export const getMentorAttendanceState = async (mentorId) => {
       activeSession.startedBy?._id || activeSession.startedBy
     ) === String(mentorId)
     : false;
+
+    const history = closedSessions.map((s) => {
+  const entries = s.entries || [];
+
+  return {
+    id: String(s._id),
+    total: entries.length,
+    records: entries.map((entry) => ({
+      id: String(entry.student?._id || entry.student),
+      status: entry.status,
+      student: entry.student,
+    })),
+  };
+});
+
+console.log("FINAL HISTORY:", JSON.stringify(history, null, 2));
 
   return {
     session: activeSession
